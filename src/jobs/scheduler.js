@@ -5,6 +5,7 @@ const {
   generateAndSendMonthlyReport,
   generateAndSendQuarterlyReport,
   sendDeadlineReminders,
+  generateAndSendIssueReport,
 } = require("../services/reportService");
 
 function initSchedulers() {
@@ -14,9 +15,9 @@ function initSchedulers() {
 
   console.log(`[SCHEDULER] Initializing automated report schedulers (Timezone: ${timezone})...`);
 
-  // 0. Pre-Deadline Reminder: Every day before deadline (default 11:00 IST, deadline 12:30)
+  // 0. Pre-Deadline Reminder: Mon-Sat before deadline (default 11:00 IST, deadline 12:30). Sunday off.
   cron.schedule(
-    `${reminderMin} ${reminderHour} * * *`,
+    `${reminderMin} ${reminderHour} * * 1-6`,
     async () => {
       console.log("[CRON] Running Pre-Deadline Reminder Job...");
       try {
@@ -27,11 +28,11 @@ function initSchedulers() {
     },
     { timezone }
   );
-  console.log(`[SCHEDULER] Registered Pre-Deadline Reminder Job (${reminderMin} ${reminderHour} * * *)`);
+  console.log(`[SCHEDULER] Registered Pre-Deadline Reminder Job (${reminderMin} ${reminderHour} * * 1-6)`);
 
-  // 1. Daily Report: Every day at 18:30 IST (6:30 PM)
+  // 1. Daily Report: Mon-Sat at 18:30 IST (6:30 PM). Sunday off.
   cron.schedule(
-    "30 18 * * *",
+    "30 18 * * 1-6",
     async () => {
       console.log("[CRON] Running Daily Operations Report Job...");
       try {
@@ -42,7 +43,7 @@ function initSchedulers() {
     },
     { timezone }
   );
-  console.log("[SCHEDULER] Registered Daily Report Job (30 18 * * *)");
+  console.log("[SCHEDULER] Registered Daily Report Job (30 18 * * 1-6)");
 
   // 2. Weekly Report: Every Monday at 09:00 IST (9:00 AM)
   cron.schedule(
@@ -58,6 +59,21 @@ function initSchedulers() {
     { timezone }
   );
   console.log("[SCHEDULER] Registered Weekly Report Job (0 9 * * 1)");
+
+  // 2b. Weekly Issue Report: Every Monday at 09:15 IST
+  cron.schedule(
+    "15 9 * * 1",
+    async () => {
+      console.log("[CRON] Running Weekly Issue Report Job...");
+      try {
+        await generateAndSendIssueReport();
+      } catch (err) {
+        console.error("[CRON ERROR] Issue Report failed:", err.message);
+      }
+    },
+    { timezone }
+  );
+  console.log("[SCHEDULER] Registered Weekly Issue Report Job (15 9 * * 1)");
 
   // 3. Monthly Report + Image Cleanup: 1st of every month at 09:00 IST
   cron.schedule(

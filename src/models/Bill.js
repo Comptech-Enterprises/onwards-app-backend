@@ -41,6 +41,20 @@ const billSchema = new mongoose.Schema(
     reviewed_by: { type: String, default: null },
     reviewed_at: { type: String, default: null },
 
+    // Edit tracking (CM gets max 2 edits on amount)
+    amount_edit_count: { type: Number, default: 0 },
+    amount_edit_history: { type: [{ amount: Number, edited_by: String, edited_at: String }], default: [] },
+
+    // Payment Status (for accountant audit)
+    payment_status: {
+      type: String,
+      enum: ["Not Paid", "Paid"],
+      default: "Not Paid",
+      index: true,
+    },
+    payment_updated_by: { type: String, default: null },
+    payment_updated_at: { type: String, default: null },
+
     created_at: { type: String, default: () => new Date().toISOString() },
     updated_at: { type: String, default: null },
   },

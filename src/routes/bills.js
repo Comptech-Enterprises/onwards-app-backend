@@ -5,6 +5,9 @@ const {
   getManagerBillsView,
   getBillById,
   updateBillStatus,
+  updateBillPayment,
+  editBillAmount,
+  deleteBillPage,
   deleteBill,
 } = require("../controllers/billController");
 const { authenticate } = require("../middleware/auth");
@@ -42,7 +45,16 @@ router.get("/:billId", authenticate, getBillById);
 // 5. Update bill status (Pending / Approved / Rejected)
 router.patch("/:billId/status", authenticate, updateBillStatus);
 
-// 6. Delete a bill
+// 6. Update payment status (Paid / Not Paid)
+router.patch("/:billId/payment", authenticate, updateBillPayment);
+
+// 7. Edit bill amount (CM: max 2 edits, Manager: unlimited)
+router.patch("/:billId/amount", authenticate, editBillAmount);
+
+// 8. Delete a single page from multi-page bill
+router.delete("/:billId/page/:pageIndex", authenticate, deleteBillPage);
+
+// 9. Delete a bill
 router.delete("/:billId", authenticate, deleteBill);
 
 module.exports = router;

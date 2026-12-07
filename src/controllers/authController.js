@@ -1,6 +1,7 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { User } = require("../models");
+const { buildPermissions } = require("../services/permissionService");
 
 async function login(req, res) {
   const { username, password } = req.body;
@@ -42,6 +43,7 @@ async function login(req, res) {
       designation: user.designation || null,
       supervisorId: user.supervisor_id || null,
       managerId: user.manager_id || null,
+      permissions: buildPermissions(user),
     },
   });
 }
@@ -65,6 +67,7 @@ async function me(req, res) {
     designation: user.designation || null,
     supervisorId: user.supervisor_id || null,
     managerId: user.manager_id || null,
+    permissions: buildPermissions(user),
   });
 }
 

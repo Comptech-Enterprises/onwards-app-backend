@@ -222,7 +222,7 @@ async function generateAndSendWeeklyReport(startDate = todayKey(-7), endDate = t
     const supervisors = users.filter((e) => e.supervisor_id === cm.id);
     const team = supervisors.length > 0 ? supervisors : [cm];
     const totalDone = team.reduce((sum, e) => sum + (doneMap[e.id] || 0), 0);
-    const expected = team.length * 97 * 7;
+    const expected = team.length * 97 * 6; // 6 working days (Sunday off)
     const weeklyPct = expected > 0 ? Math.min(100, Math.round((totalDone / expected) * 100)) : 0;
     return {
       name: cm.name,
@@ -303,9 +303,13 @@ async function generateAndSendWeeklyReport(startDate = todayKey(-7), endDate = t
     </div>
   `;
 
-  const recipients = customRecipients || REPORT_RECIPIENTS.weekly;
+  // Include CM emails in weekly report recipients
+  const cmEmails = cmList.map((c) => c.email).filter(Boolean);
+  const baseRecipients = customRecipients || REPORT_RECIPIENTS.weekly;
+  const allRecipients = [...new Set([...baseRecipients, ...cmEmails])];
+
   const mailResult = await sendMail({
-    to: recipients,
+    to: allRecipients,
     subject: `Weekly Operations Performance Report (${startDate} - ${endDate})`,
     html,
   });
@@ -356,10 +360,17 @@ async function generateAndSendMonthlyReport(year = new Date().getFullYear(), mon
     const weekEnd = new Date(weekStart);
     weekEnd.setDate(weekEnd.getDate() + 6);
     const we = new Date(Math.min(weekEnd.getTime(), monthEnd.getTime()));
+    // Count working days (exclude Sunday)
+    let workingDays = 0;
+    const countD = new Date(ws);
+    while (countD <= we) {
+      if (countD.getDay() !== 0) workingDays++;
+      countD.setDate(countD.getDate() + 1);
+    }
     weeks.push({
       start: ws.toISOString().slice(0, 10),
       end: we.toISOString().slice(0, 10),
-      days: Math.round((we - ws) / 86400000) + 1,
+      days: workingDays,
     });
     weekStart.setDate(weekStart.getDate() + 7);
   }
@@ -381,9 +392,11 @@ async function generateAndSendMonthlyReport(year = new Date().getFullYear(), mon
       const d = new Date(w.start);
       const endD = new Date(w.end);
       while (d <= endD) {
-        const dk = d.toISOString().slice(0, 10);
-        for (const emp of team) {
-          totalDone += (dayUserMap[dk] && dayUserMap[dk][emp.id]) || 0;
+        if (d.getDay() !== 0) { // Skip Sunday
+          const dk = d.toISOString().slice(0, 10);
+          for (const emp of team) {
+            totalDone += (dayUserMap[dk] && dayUserMap[dk][emp.id]) || 0;
+          }
         }
         d.setDate(d.getDate() + 1);
       }
@@ -822,6 +835,24 @@ async function sendDeadlineReminders(testRecipientOverride = null) {
     completedMap[c.userId].add(c.taskId);
   }
 
+  // Build per-location completed set (tasks are shared across centre staff)
+  const locationUsers = {};
+  for (const emp of employees) {
+    const loc = (emp.location || "").trim().toLowerCase();
+    if (!loc) continue;
+    if (!locationUsers[loc]) locationUsers[loc] = [];
+    locationUsers[loc].push(emp.id);
+  }
+  const locationCompletedMap = {};
+  for (const [loc, userIds] of Object.entries(locationUsers)) {
+    const locSet = new Set();
+    for (const uid of userIds) {
+      const userSet = completedMap[uid];
+      if (userSet) userSet.forEach((tid) => locSet.add(tid));
+    }
+    locationCompletedMap[loc] = locSet;
+  }
+
   let emailsSent = 0;
   let alertsCreated = 0;
   let skippedNoEmail = 0;
@@ -831,7 +862,8 @@ async function sendDeadlineReminders(testRecipientOverride = null) {
     const totalAssigned = assignedTasks.length;
     if (totalAssigned === 0) continue;
 
-    const completedSet = completedMap[emp.id] || new Set();
+    const empLoc = (emp.location || "").trim().toLowerCase();
+    const completedSet = locationCompletedMap[empLoc] || completedMap[emp.id] || new Set();
     const pendingTaskIds = assignedTasks.filter((t) => !completedSet.has(t.taskId));
     const pendingCount = pendingTaskIds.length;
 
@@ -954,6 +986,185 @@ async function sendDeadlineReminders(testRecipientOverride = null) {
   return { alertsCreated, emailsSent, skippedNoEmail };
 }
 
+// -------------------------------------------------------------
+// WEEKLY ISSUE REPORT (TAT, status breakdown, per-category)
+// -------------------------------------------------------------
+async function generateAndSendIssueReport(startDate = todayKey(-7), endDate = todayKey(), customRecipients = null) {
+  const issues = await Issue.find({
+    created_at: { $gte: startDate, $lte: `${endDate}T23:59:59` },
+  }).lean();
+
+  const allIssues = await Issue.find({
+    status: { $ne: "Resolved" },
+  }).lean();
+
+  const totalRaised = issues.length;
+  const resolved = issues.filter((i) => i.status === "Resolved");
+  const inProgress = issues.filter((i) => i.status === "In progress");
+  const unattended = issues.filter((i) => i.status === "Unattended");
+  const openFromBefore = allIssues.filter((i) => !issues.some((n) => n.id === i.id));
+
+  function calcTAT(issue) {
+    if (!issue.created_at) return null;
+    const end = issue.resolved_at || issue.updated_at || new Date().toISOString();
+    const hours = (new Date(end) - new Date(issue.created_at)) / 3600000;
+    return hours;
+  }
+
+  function formatTAT(hours) {
+    if (hours === null) return "—";
+    if (hours < 1) return `${Math.round(hours * 60)}m`;
+    if (hours < 24) return `${Math.round(hours)}h`;
+    const days = Math.floor(hours / 24);
+    const rem = Math.round(hours % 24);
+    return rem > 0 ? `${days}d ${rem}h` : `${days}d`;
+  }
+
+  // Per-category stats
+  const catMap = {};
+  for (const iss of issues) {
+    const cat = iss.category || "Other";
+    if (!catMap[cat]) catMap[cat] = { total: 0, resolved: 0, tatSum: 0, tatCount: 0 };
+    catMap[cat].total++;
+    if (iss.status === "Resolved") {
+      catMap[cat].resolved++;
+      const tat = calcTAT(iss);
+      if (tat !== null) { catMap[cat].tatSum += tat; catMap[cat].tatCount++; }
+    }
+  }
+
+  const avgResolvedTAT = resolved.length > 0
+    ? resolved.reduce((s, i) => s + (calcTAT(i) || 0), 0) / resolved.length
+    : 0;
+
+  // Per-location stats
+  const locMap = {};
+  for (const iss of issues) {
+    const loc = iss.location || "Unknown";
+    if (!locMap[loc]) locMap[loc] = { total: 0, resolved: 0, unattended: 0 };
+    locMap[loc].total++;
+    if (iss.status === "Resolved") locMap[loc].resolved++;
+    if (iss.status === "Unattended") locMap[loc].unattended++;
+  }
+
+  // Build issue detail rows
+  let issueRows = issues
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .map((iss) => {
+      const tat = calcTAT(iss);
+      const statusColor = iss.status === "Resolved" ? "#2E7D32" : iss.status === "In progress" ? "#E65100" : "#C62828";
+      const historySteps = (iss.progress_history || []).map((h) =>
+        `<div style="font-size:11px;color:#718096;margin-top:2px;">↳ ${escapeHtml(h.status)}${h.note ? ': ' + escapeHtml(h.note.slice(0, 80)) : ''} <span style="color:#A0AEC0;">(${escapeHtml(h.updated_by_name || "System")} · ${new Date(h.updated_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })})</span></div>`
+      ).join("");
+
+      return `
+      <tr style="border-bottom: 1px solid #EDF2F7;">
+        <td style="padding:10px 8px;vertical-align:top;">
+          <div style="font-weight:700;color:#2D3748;font-size:13px;">${escapeHtml(iss.category)}</div>
+          <div style="font-size:11px;color:#718096;">${escapeHtml(iss.location || "—")}</div>
+        </td>
+        <td style="padding:10px 8px;vertical-align:top;">
+          <div style="font-size:12px;color:#4A5568;">${escapeHtml((iss.notes || iss.description || "").slice(0, 120))}</div>
+          <div style="font-size:11px;color:#A0AEC0;margin-top:2px;">By: ${escapeHtml(iss.employee_name || "Unknown")} · ${new Date(iss.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</div>
+          ${historySteps}
+        </td>
+        <td style="padding:10px 8px;text-align:center;vertical-align:top;">
+          <span style="color:${statusColor};font-weight:700;font-size:12px;">${escapeHtml(iss.status)}</span>
+        </td>
+        <td style="padding:10px 8px;text-align:center;vertical-align:top;">
+          <span style="font-weight:700;font-size:13px;color:${tat !== null && tat > 72 ? '#C62828' : '#2D3748'};">${formatTAT(tat)}</span>
+        </td>
+      </tr>`;
+    }).join("");
+
+  // Category summary rows
+  const catRows = Object.entries(catMap).sort((a, b) => b[1].total - a[1].total).map(([cat, s]) => `
+    <tr style="border-bottom:1px solid #EDF2F7;">
+      <td style="padding:8px 12px;font-weight:600;color:#2D3748;">${escapeHtml(cat)}</td>
+      <td style="padding:8px 12px;text-align:center;">${s.total}</td>
+      <td style="padding:8px 12px;text-align:center;color:#2E7D32;font-weight:600;">${s.resolved}</td>
+      <td style="padding:8px 12px;text-align:center;">${s.tatCount > 0 ? formatTAT(s.tatSum / s.tatCount) : "—"}</td>
+    </tr>
+  `).join("");
+
+  const html = `
+    <div style="${getEmailStyles()}">
+      ${getHeaderHtml("Issue Tracker Report", `Issue Summary for ${startDate} to ${endDate}`, "ISSUE REPORT")}
+
+      <div style="display: flex; gap: 12px; margin-bottom: 24px;">
+        <div style="flex:1;background:#F7FAFC;border:1px solid #E2E8F0;padding:12px;border-radius:8px;text-align:center;">
+          <div style="font-size:11px;color:#718096;text-transform:uppercase;font-weight:600;">Raised This Week</div>
+          <div style="font-size:22px;font-weight:800;color:#2D3748;margin-top:4px;">${totalRaised}</div>
+        </div>
+        <div style="flex:1;background:#F0FFF4;border:1px solid #C6F6D5;padding:12px;border-radius:8px;text-align:center;">
+          <div style="font-size:11px;color:#276749;text-transform:uppercase;font-weight:600;">Resolved</div>
+          <div style="font-size:22px;font-weight:800;color:#2E7D32;margin-top:4px;">${resolved.length}</div>
+        </div>
+        <div style="flex:1;background:#FFFBEB;border:1px solid #FDE68A;padding:12px;border-radius:8px;text-align:center;">
+          <div style="font-size:11px;color:#92400E;text-transform:uppercase;font-weight:600;">In Progress</div>
+          <div style="font-size:22px;font-weight:800;color:#E65100;margin-top:4px;">${inProgress.length}</div>
+        </div>
+        <div style="flex:1;background:#FEF2F2;border:1px solid #FECACA;padding:12px;border-radius:8px;text-align:center;">
+          <div style="font-size:11px;color:#991B1B;text-transform:uppercase;font-weight:600;">Unattended</div>
+          <div style="font-size:22px;font-weight:800;color:#C62828;margin-top:4px;">${unattended.length}</div>
+        </div>
+      </div>
+
+      ${avgResolvedTAT > 0 ? `
+      <div style="background:#F7FAFC;border:1px solid #E2E8F0;padding:12px;border-radius:8px;margin-bottom:20px;text-align:center;">
+        <span style="font-size:11px;color:#718096;text-transform:uppercase;font-weight:600;">Avg Resolution Time: </span>
+        <span style="font-size:16px;font-weight:800;color:${avgResolvedTAT > 72 ? '#C62828' : '#2E7D32'};">${formatTAT(avgResolvedTAT)}</span>
+      </div>
+      ` : ""}
+
+      ${openFromBefore.length > 0 ? `
+      <div style="background:#FEF2F2;border:1px solid #FECACA;padding:12px;border-radius:8px;margin-bottom:20px;">
+        <div style="font-size:12px;font-weight:700;color:#991B1B;">⚠ ${openFromBefore.length} older issue${openFromBefore.length > 1 ? "s" : ""} still open from before this week</div>
+      </div>
+      ` : ""}
+
+      <h3 style="color:#2D3748;font-size:14px;margin-bottom:8px;">By Category</h3>
+      <table style="width:100%;border-collapse:collapse;text-align:left;font-size:13px;margin-bottom:24px;">
+        <thead>
+          <tr style="background:#EDF2F7;color:#4A5568;font-size:11px;text-transform:uppercase;">
+            <th style="padding:8px 12px;">Category</th>
+            <th style="padding:8px 12px;text-align:center;">Raised</th>
+            <th style="padding:8px 12px;text-align:center;">Resolved</th>
+            <th style="padding:8px 12px;text-align:center;">Avg TAT</th>
+          </tr>
+        </thead>
+        <tbody>${catRows}</tbody>
+      </table>
+
+      <h3 style="color:#2D3748;font-size:14px;margin-bottom:8px;">Issue Details</h3>
+      <table style="width:100%;border-collapse:collapse;text-align:left;font-size:13px;">
+        <thead>
+          <tr style="background:#EDF2F7;color:#4A5568;font-size:11px;text-transform:uppercase;">
+            <th style="padding:8px;">Category / Location</th>
+            <th style="padding:8px;">Description & Timeline</th>
+            <th style="padding:8px;text-align:center;">Status</th>
+            <th style="padding:8px;text-align:center;">TAT</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${issueRows || '<tr><td colspan="4" style="padding:16px;text-align:center;color:#718096;">No issues raised this week.</td></tr>'}
+        </tbody>
+      </table>
+
+      ${getFooterHtml()}
+    </div>
+  `;
+
+  const recipients = customRecipients || REPORT_RECIPIENTS.weekly;
+  const mailResult = await sendMail({
+    to: recipients,
+    subject: `Weekly Issue Report (${startDate} - ${endDate}) — ${totalRaised} raised, ${resolved.length} resolved`,
+    html,
+  });
+
+  return mailResult;
+}
+
 module.exports = {
   generateAndSendDailyReport,
   generateAndSendWeeklyReport,
@@ -961,6 +1172,7 @@ module.exports = {
   generateAndSendQuarterlyReport,
   sendMonthlyPerformanceEmailToCMs,
   sendDeadlineReminders,
+  generateAndSendIssueReport,
   cleanupMonthlyImages,
   cleanupQuarterlyData,
 };

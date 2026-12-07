@@ -53,6 +53,17 @@ function formatBill(row) {
     statusRemark: row.status_remark,
     reviewedBy: row.reviewed_by,
     reviewedAt: row.reviewed_at,
+
+    // Edit tracking
+    amountEditCount: row.amount_edit_count || 0,
+    amount_edit_count: row.amount_edit_count || 0,
+
+    // Payment
+    paymentStatus: row.payment_status || "Not Paid",
+    payment_status: row.payment_status || "Not Paid",
+    paymentUpdatedBy: row.payment_updated_by,
+    paymentUpdatedAt: row.payment_updated_at,
+
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -225,6 +236,12 @@ function buildBillFilter(query, user, centres = []) {
   // Filter by status (Pending, Approved, Rejected)
   if (status && status !== "All") {
     filter.status = status;
+  }
+
+  // Filter by payment status (Paid, Not Paid)
+  const paymentStatus = query.paymentStatus || query.payment_status;
+  if (paymentStatus && paymentStatus !== "All") {
+    filter.payment_status = paymentStatus;
   }
 
   // Filter by date range
@@ -455,9 +472,11 @@ async function deleteBill(req, res) {
       return res.status(404).json({ error: "Bill not found." });
     }
 
-    // Permission check: only managers can delete bills
-    if (req.user?.role !== "manager") {
-      return res.status(403).json({ error: "Delete option is restricted to managers only." });
+    const isManager = req.user?.role === "manager";
+    const isCM = req.user?.designation === "cm" || (await User.findOne({ id: req.user.id, designation: "cm" }).lean());
+
+    if (!isManager && !isCM) {
+      return res.status(403).json({ error: "Only managers and CMs can delete bills." });
     }
 
     const allUrls = Array.isArray(bill.file_urls) && bill.file_urls.length > 0
@@ -482,12 +501,170 @@ async function deleteBill(req, res) {
   }
 }
 
+/**
+ * PATCH /api/bills/:billId/amount
+ * CM or Manager can edit amount (CM limited to 2 edits)
+ */
+async function editBillAmount(req, res) {
+  try {
+    const { billId } = req.params;
+    const rawAmount = req.body.amount;
+    const amount = rawAmount !== undefined && rawAmount !== null && rawAmount !== "" ? Number(rawAmount) : null;
+
+    if (amount === null || Number.isNaN(amount)) {
+      return res.status(400).json({ error: "Please provide a valid amount." });
+    }
+
+    const bill = await Bill.findOne({ id: billId });
+    if (!bill) {
+      return res.status(404).json({ error: "Bill not found." });
+    }
+
+    const isManager = req.user?.role === "manager";
+    const isCM = req.user?.designation === "cm" || (await User.findOne({ id: req.user.id, designation: "cm" }).lean());
+
+    if (!isManager && !isCM) {
+      return res.status(403).json({ error: "Only CMs or Managers can edit bill amount." });
+    }
+
+    if (!isManager && (bill.amount_edit_count || 0) >= 2) {
+      return res.status(400).json({ error: "Edit limit reached. CMs can only edit amount 2 times. Contact a manager for further changes." });
+    }
+
+    const now = new Date().toISOString();
+    const prevAmount = bill.amount;
+    bill.amount = amount;
+    bill.amount_edit_count = (bill.amount_edit_count || 0) + (isManager ? 0 : 1);
+    bill.amount_edit_history = [
+      ...(bill.amount_edit_history || []),
+      { amount: prevAmount, edited_by: req.user.name || req.user.id, edited_at: now },
+    ];
+    bill.updated_at = now;
+
+    await bill.save();
+
+    const formatted = formatBill(bill);
+    broadcast("bill_updated", formatted);
+
+    const editsLeft = isManager ? "unlimited" : (2 - bill.amount_edit_count);
+    return res.json({
+      success: true,
+      message: `Amount updated to ₹${amount}.${!isManager ? ` ${editsLeft} edit${editsLeft === 1 ? '' : 's'} remaining.` : ''}`,
+      bill: formatted,
+    });
+  } catch (err) {
+    console.error("[BILLS] Error editing amount:", err);
+    return res.status(500).json({ error: err.message || "Failed to edit amount." });
+  }
+}
+
+/**
+ * DELETE /api/bills/:billId/page/:pageIndex
+ * CM or Manager can remove a page (image) from multi-page bill
+ */
+async function deleteBillPage(req, res) {
+  try {
+    const { billId, pageIndex } = req.params;
+    const idx = parseInt(pageIndex, 10);
+
+    const bill = await Bill.findOne({ id: billId });
+    if (!bill) {
+      return res.status(404).json({ error: "Bill not found." });
+    }
+
+    const isManager = req.user?.role === "manager";
+    const isCM = req.user?.designation === "cm" || (await User.findOne({ id: req.user.id, designation: "cm" }).lean());
+
+    if (!isManager && !isCM) {
+      return res.status(403).json({ error: "Only CMs or Managers can delete bill pages." });
+    }
+
+    const urls = Array.isArray(bill.file_urls) && bill.file_urls.length > 0
+      ? bill.file_urls
+      : (bill.file_url ? [bill.file_url] : []);
+
+    if (idx < 0 || idx >= urls.length) {
+      return res.status(400).json({ error: "Invalid page index." });
+    }
+
+    if (urls.length <= 1) {
+      return res.status(400).json({ error: "Cannot delete the last page. Delete the entire bill instead." });
+    }
+
+    const removedUrl = urls[idx];
+    try { await deleteFromR2(removedUrl); } catch (e) { console.warn("[BILLS] R2 page delete:", e.message); }
+
+    const newUrls = urls.filter((_, i) => i !== idx);
+    bill.file_urls = newUrls;
+    bill.file_url = newUrls[0] || null;
+    bill.updated_at = new Date().toISOString();
+
+    await bill.save();
+
+    const formatted = formatBill(bill);
+    broadcast("bill_updated", formatted);
+
+    return res.json({
+      success: true,
+      message: `Page ${idx + 1} removed. ${newUrls.length} page${newUrls.length > 1 ? 's' : ''} remaining.`,
+      bill: formatted,
+    });
+  } catch (err) {
+    console.error("[BILLS] Error deleting page:", err);
+    return res.status(500).json({ error: err.message || "Failed to delete page." });
+  }
+}
+
+/**
+ * PATCH /api/bills/:billId/payment
+ * Update payment status (Paid / Not Paid). CM or Manager can do this.
+ */
+async function updateBillPayment(req, res) {
+  try {
+    const { billId } = req.params;
+    const { payment_status, paymentStatus } = req.body;
+    const status = payment_status || paymentStatus;
+
+    if (!["Paid", "Not Paid"].includes(status)) {
+      return res.status(400).json({ error: 'Invalid payment status. Must be "Paid" or "Not Paid".' });
+    }
+
+    const bill = await Bill.findOne({ id: billId });
+    if (!bill) {
+      return res.status(404).json({ error: "Bill not found." });
+    }
+
+    const now = new Date().toISOString();
+    bill.payment_status = status;
+    bill.payment_updated_by = req.user.name || req.user.id;
+    bill.payment_updated_at = now;
+    bill.updated_at = now;
+
+    await bill.save();
+
+    const formatted = formatBill(bill);
+    broadcast("bill_updated", formatted);
+
+    return res.json({
+      success: true,
+      message: `Payment status updated to ${status}.`,
+      bill: formatted,
+    });
+  } catch (err) {
+    console.error("[BILLS] Error updating payment status:", err);
+    return res.status(500).json({ error: err.message || "Failed to update payment status." });
+  }
+}
+
 module.exports = {
   createBill,
   listBills,
   getManagerBillsView,
   getBillById,
   updateBillStatus,
+  updateBillPayment,
+  editBillAmount,
+  deleteBillPage,
   deleteBill,
   formatBill,
 };

@@ -26,7 +26,9 @@ const RAW_USERS = [
   { id: "e-satendra", name: "Satendra Singh", username: "satendra", password: "password123", role: "employee", designation: "supervisor", location: "Udyog Vihar Phase 4", supervisor_id: "e6" },
   { id: "e8", name: "Sameer Kumar", username: "sameer", password: "password123", role: "employee", designation: "supervisor", location: "Emaar Capital", supervisor_id: "e6" },
   { id: "e-deepak", name: "Deepak", username: "deepak.126", password: "password123", role: "employee", designation: "supervisor", location: "Noida Sector 126", supervisor_id: "e5" },
-  { id: "e-arun", name: "Arun Bhardwaj", username: "arun", password: "password123", role: "employee", designation: "supervisor", location: "Mohan Cooperative", supervisor_id: "e12" }
+  { id: "e-arun", name: "Arun Bhardwaj", username: "arun", password: "password123", role: "employee", designation: "supervisor", location: "Mohan Cooperative", supervisor_id: "e12" },
+  { id: "e-satish", name: "Satish", username: "satish", password: "Satish@123", role: "employee", designation: "ifm", location: "Noida Sector 132", supervisor_id: "e5" },
+  { id: "e-abhishek-v", name: "Abhishek Verma", username: "abhishek.verma", password: "AbhishekV@123", role: "employee", designation: "assistant-cm", location: "Noida Sector 4", supervisor_id: "e5" },
 ];
 
 async function seedMongo() {

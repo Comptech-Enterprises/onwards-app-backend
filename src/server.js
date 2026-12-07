@@ -1,5 +1,7 @@
 require("dotenv").config();
 process.env.TZ = process.env.APP_TIMEZONE || "Asia/Kolkata";
+const { setDefaultResultOrder } = require("node:dns");
+try { setDefaultResultOrder("ipv4first"); } catch {}
 const express = require("express");
 const cors = require("cors");
 const path = require("path");

@@ -148,16 +148,20 @@ async function createIssue(req, res) {
 
   const formatted = formatIssue(item);
 
-  // Notify Cluster Manager in-app & via WebSocket
-  if (hierarchy.clusterManagerId) {
-    const alertId = `a-iss-${Date.now()}`;
-    const alertTitle = `🚨 New Issue: ${category} at ${location || hierarchy.location}`;
-    const alertBody = `${employeeName} reported: "${text.slice(0, 100)}${text.length > 100 ? "..." : ""}"`;
+  // Notify Cluster Manager and CM about new issue
+  const alertTitle = `🚨 New Issue: ${category} at ${location || hierarchy.location}`;
+  const alertBody = `${employeeName} reported: "${text.slice(0, 100)}${text.length > 100 ? "..." : ""}"`;
 
+  const notifyIds = new Set();
+  if (hierarchy.clusterManagerId && hierarchy.clusterManagerId !== userId) notifyIds.add(hierarchy.clusterManagerId);
+  if (hierarchy.cmId && hierarchy.cmId !== userId) notifyIds.add(hierarchy.cmId);
+
+  for (const recipientId of notifyIds) {
     try {
+      const alertId = `a-iss-${Date.now()}-${recipientId.slice(-4)}`;
       await Alert.create({
         id: alertId,
-        userId: hierarchy.clusterManagerId,
+        userId: recipientId,
         type: "issue",
         title: alertTitle,
         body: alertBody,
@@ -168,16 +172,16 @@ async function createIssue(req, res) {
 
       broadcast("alert_created", {
         id: alertId,
-        userId: hierarchy.clusterManagerId,
+        userId: recipientId,
         type: "issue",
         title: alertTitle,
         body: alertBody,
         createdAt: now,
       });
 
-      sendToUser(hierarchy.clusterManagerId, { title: alertTitle, body: alertBody }, { type: "issue" }).catch(() => {});
+      sendToUser(recipientId, { title: alertTitle, body: alertBody }, { type: "issue" }).catch(() => {});
     } catch (err) {
-      console.error("[ALERT ERROR] Failed to notify Cluster Manager:", err.message);
+      console.error("[ALERT ERROR] Failed to notify:", err.message);
     }
   }
 

@@ -67,6 +67,10 @@ const USERS = [
 
   // Under Kartik Sharma
   { id: "e-arun", name: "Arun Bhardwaj", username: "arun", password: "Arun@123", role: "employee", designation: "supervisor", supervisorId: "e12", location: "Mohan Cooperative" },
+
+  // Bills-only access
+  { id: "e-satish", name: "Satish", username: "satish", password: "Satish@123", role: "employee", designation: "ifm", supervisorId: "e5", location: "Noida Sector 132" },
+  { id: "e-abhishek-v", name: "Abhishek Verma", username: "abhishek.verma", password: "AbhishekV@123", role: "employee", designation: "assistant-cm", supervisorId: "e5", location: "Noida Sector 4" },
 ];
 
 const TASKS = [
