@@ -3,6 +3,18 @@ const { deleteFromR2 } = require("../config/r2");
 const { sendMail, REPORT_RECIPIENTS } = require("./mailService");
 const { sendToUser } = require("./pushService");
 
+const BILLS_ONLY_LOCATIONS = [
+  "41, Okhla Phase 3",
+  "Noida Sector 132",
+
+];
+
+function isBillsOnlyUser(user) {
+  if (!user) return false;
+  if (BILLS_ONLY_LOCATIONS.includes(user.location)) return true;
+  return false;
+}
+
 function todayKey(offsetDays = 0) {
   const d = new Date();
   if (offsetDays !== 0) d.setDate(d.getDate() + offsetDays);
@@ -55,8 +67,8 @@ function getFooterHtml() {
 // 1. DAILY REPORT (Ravi Pawar & Abhishek Gupta)
 // -------------------------------------------------------------
 async function generateAndSendDailyReport(targetDate = todayKey(), customRecipients = null) {
-  const users = await User.find({ role: "employee" });
-  const cmList = users.filter((u) => u.designation === "cm");
+  const users = await User.find({ role: "employee", is_active: true });
+  const cmList = users.filter((u) => u.designation === "cm" && !isBillsOnlyUser(u));
 
   const completions = await Completion.find({ periodKey: targetDate });
 
@@ -197,8 +209,8 @@ async function generateAndSendDailyReport(targetDate = todayKey(), customRecipie
 // 2. WEEKLY REPORT (Mannat Jain & Vineeta Sanduja)
 // -------------------------------------------------------------
 async function generateAndSendWeeklyReport(startDate = todayKey(-7), endDate = todayKey(), customRecipients = null) {
-  const users = await User.find({ role: "employee" });
-  const cmList = users.filter((u) => u.designation === "cm");
+  const users = await User.find({ role: "employee", is_active: true });
+  const cmList = users.filter((u) => u.designation === "cm" && !isBillsOnlyUser(u));
 
   const completions = await Completion.find({
     periodKey: { $gte: startDate, $lte: endDate },
@@ -331,8 +343,8 @@ async function generateAndSendMonthlyReport(year = new Date().getFullYear(), mon
   const monthStr = String(month).padStart(2, "0");
   const prefix = `${year}-${monthStr}`;
 
-  const users = await User.find({ role: "employee" });
-  const cmList = users.filter((u) => u.designation === "cm");
+  const users = await User.find({ role: "employee", is_active: true });
+  const cmList = users.filter((u) => u.designation === "cm" && !isBillsOnlyUser(u));
 
   const completions = await Completion.find({
     periodKey: { $regex: new RegExp(`^${prefix}`) },
@@ -659,8 +671,8 @@ async function generateAndSendQuarterlyReport(year = new Date().getFullYear(), q
   const months = quarterMonths[quarter] || quarterMonths[1];
   const quarterLabel = `Q${quarter} ${year} (${months[0]}/${year} - ${months[2]}/${year})`;
 
-  const users = await User.find({ role: "employee" });
-  const cmList = users.filter((u) => u.designation === "cm");
+  const users = await User.find({ role: "employee", is_active: true });
+  const cmList = users.filter((u) => u.designation === "cm" && !isBillsOnlyUser(u));
 
   const startPrefix = `${year}-${months[0]}-01`;
   const endPrefix = `${year}-${months[2]}-31`;
