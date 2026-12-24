@@ -1,5 +1,6 @@
 const { User, Completion, UserTask } = require("../models");
 const { sendMail } = require("../services/mailService");
+const { getMonthlyScores } = require("../services/monthlyScoreService");
 
 function todayKey() {
   return new Date().toISOString().slice(0, 10);
@@ -39,6 +40,20 @@ async function getDailySummary(req, res) {
   }
 
   res.json({ date, rows });
+}
+
+async function getMonthlySummary(req, res) {
+  const month = req.query.month || todayKey().slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return res.status(400).json({ error: "month must be YYYY-MM." });
+  }
+
+  const caller = await User.findOne({ id: req.user.id, is_active: true });
+  if (!caller || (caller.role !== "manager" && caller.designation !== "cm")) {
+    return res.status(403).json({ error: "Managers and CMs only." });
+  }
+
+  res.json(await getMonthlyScores(month));
 }
 
 async function sendSummaryEmail(req, res) {
@@ -97,4 +112,4 @@ async function sendSummaryEmail(req, res) {
   res.json({ ok: true });
 }
 
-module.exports = { getDailySummary, sendSummaryEmail };
+module.exports = { getDailySummary, getMonthlySummary, sendSummaryEmail };
