@@ -69,6 +69,12 @@ function formatBill(row) {
   };
 }
 
+/** Centres a CM handles bills for: their own, their supervisors' and any extra ones. */
+async function centresOfCM(cm) {
+  const team = await User.find({ supervisor_id: cm.id, is_active: { $ne: false } }).select("location").lean();
+  return [...new Set([cm.location, ...team.map((t) => t.location), ...(cm.bill_locations || [])].filter(Boolean))];
+}
+
 /**
  * POST /api/bills
  * Upload a bill with item name, remark, and connected CM/location/person information
@@ -109,8 +115,7 @@ async function createBill(req, res) {
     // If CM: upload allowed only for their own centre or a centre of one of their supervisors
     const me = await User.findOne({ id: userId }).lean();
     if (me?.designation === "cm") {
-      const team = await User.find({ supervisor_id: me.id }).select("location").lean();
-      const allowed = [...new Set([me.location, ...team.map((t) => t.location)].filter(Boolean))];
+      const allowed = await centresOfCM(me);
       const requested = (req.body.location || "").trim();
       hierarchy.location = allowed.includes(requested) ? requested : me.location;
       hierarchy.cmId = me.id;
@@ -278,11 +283,7 @@ async function listBills(req, res) {
   try {
     const me = (await User.findOne({ id: req.user.id }).lean()) || req.user;
     const viewer = { ...req.user, role: me.role, designation: me.designation, location: me.location };
-    let centres = [];
-    if (viewer.designation === "cm") {
-      const team = await User.find({ supervisor_id: viewer.id }).select("location").lean();
-      centres = [...new Set([viewer.location, ...team.map((t) => t.location)].filter(Boolean))];
-    }
+    const centres = viewer.designation === "cm" ? await centresOfCM(me) : [];
     const filter = buildBillFilter(req.query, viewer, centres);
     const bills = await Bill.find(filter).sort({ created_at: -1 }).lean();
     return res.json(bills.map(formatBill));

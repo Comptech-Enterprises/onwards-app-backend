@@ -1,6 +1,7 @@
-const { User, Completion, UserTask } = require("../models");
+const { User } = require("../models");
 const { sendMail } = require("../services/mailService");
-const { getMonthlyScores } = require("../services/monthlyScoreService");
+const { getMonthlyScores, getMonthlyTrend } = require("../services/monthlyScoreService");
+const { getDayChecklists } = require("../services/dayChecklistService");
 
 function todayKey() {
   return new Date().toISOString().slice(0, 10);
@@ -14,32 +15,26 @@ function escapeHtml(value) {
     .replace(/"/g, "&quot;");
 }
 
+function requestedDate(req) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || "") ? req.query.date : todayKey();
+}
+
+// Same numbers as the phone's Home screen.
 async function getDailySummary(req, res) {
-  const date = req.query.date || todayKey();
-
-  const employees = await User.find({ role: "employee" }).sort({ name: 1 });
-  const completions = await Completion.find({ periodKey: date });
-
-  const doneMap = {};
-  for (const row of completions) {
-    doneMap[row.userId] = (doneMap[row.userId] || 0) + 1;
-  }
-
-  const rows = [];
-  for (const emp of employees) {
-    const total = await UserTask.countDocuments({ userId: emp.id });
-    const done = doneMap[emp.id] || 0;
-    const pct = total ? Math.round((done / total) * 100) : 0;
-    rows.push({
-      name: emp.name,
-      location: emp.location || "-",
-      done,
-      total,
-      pct,
-    });
-  }
-
+  const date = requestedDate(req);
+  const { rows } = await getDayChecklists(date);
   res.json({ date, rows });
+}
+
+async function getCentreChecklists(req, res) {
+  const date = requestedDate(req);
+  const { centres } = await getDayChecklists(date);
+  res.json({ date, centres });
+}
+
+async function mayViewScores(req) {
+  const caller = await User.findOne({ id: req.user.id, is_active: { $ne: false } });
+  return !!caller && (caller.role === "manager" || caller.designation === "cm");
 }
 
 async function getMonthlySummary(req, res) {
@@ -47,13 +42,17 @@ async function getMonthlySummary(req, res) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     return res.status(400).json({ error: "month must be YYYY-MM." });
   }
-
-  const caller = await User.findOne({ id: req.user.id, is_active: true });
-  if (!caller || (caller.role !== "manager" && caller.designation !== "cm")) {
+  if (!(await mayViewScores(req))) {
     return res.status(403).json({ error: "Managers and CMs only." });
   }
-
   res.json(await getMonthlyScores(month));
+}
+
+async function getMonthlyTrendSummary(req, res) {
+  if (!(await mayViewScores(req))) {
+    return res.status(403).json({ error: "Managers and CMs only." });
+  }
+  res.json(await getMonthlyTrend());
 }
 
 async function sendSummaryEmail(req, res) {
@@ -112,4 +111,10 @@ async function sendSummaryEmail(req, res) {
   res.json({ ok: true });
 }
 
-module.exports = { getDailySummary, getMonthlySummary, sendSummaryEmail };
+module.exports = {
+  getDailySummary,
+  getCentreChecklists,
+  getMonthlySummary,
+  getMonthlyTrendSummary,
+  sendSummaryEmail,
+};

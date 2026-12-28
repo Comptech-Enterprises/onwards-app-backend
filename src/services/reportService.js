@@ -2,6 +2,8 @@ const { User, Task, Completion, ChecklistPhoto, Visitor, Issue, UserTask, Alert 
 const { deleteFromR2 } = require("../config/r2");
 const { sendMail, REPORT_RECIPIENTS } = require("./mailService");
 const { sendToUser } = require("./pushService");
+const { loadCompletions } = require("./centreHistoryService");
+const { freezePastMonths } = require("./monthlyScoreService");
 
 const BILLS_ONLY_LOCATIONS = [
   "41, Okhla Phase 3",
@@ -70,7 +72,7 @@ async function generateAndSendDailyReport(targetDate = todayKey(), customRecipie
   const users = await User.find({ role: "employee", is_active: true });
   const cmList = users.filter((u) => u.designation === "cm" && !isBillsOnlyUser(u));
 
-  const completions = await Completion.find({ periodKey: targetDate });
+  const completions = await loadCompletions({ periodKey: targetDate });
 
   const compMap = {};
   for (const c of completions) {
@@ -212,7 +214,7 @@ async function generateAndSendWeeklyReport(startDate = todayKey(-7), endDate = t
   const users = await User.find({ role: "employee", is_active: true });
   const cmList = users.filter((u) => u.designation === "cm" && !isBillsOnlyUser(u));
 
-  const completions = await Completion.find({
+  const completions = await loadCompletions({
     periodKey: { $gte: startDate, $lte: endDate },
   });
 
@@ -346,7 +348,7 @@ async function generateAndSendMonthlyReport(year = new Date().getFullYear(), mon
   const users = await User.find({ role: "employee", is_active: true });
   const cmList = users.filter((u) => u.designation === "cm" && !isBillsOnlyUser(u));
 
-  const completions = await Completion.find({
+  const completions = await loadCompletions({
     periodKey: { $regex: new RegExp(`^${prefix}`) },
   });
 
@@ -677,7 +679,7 @@ async function generateAndSendQuarterlyReport(year = new Date().getFullYear(), q
   const startPrefix = `${year}-${months[0]}-01`;
   const endPrefix = `${year}-${months[2]}-31`;
 
-  const completions = await Completion.find({
+  const completions = await loadCompletions({
     periodKey: { $gte: startPrefix, $lte: endPrefix },
   });
 
@@ -817,6 +819,9 @@ async function cleanupMonthlyImages(monthPrefix) {
 // Quarterly Data Cleanup: Purges completions older than 90 days
 async function cleanupQuarterlyData(cutoffDateStr = todayKey(-90)) {
   console.log(`[CLEANUP] Starting 90-day quarterly data cleanup for records older than: ${cutoffDateStr}...`);
+
+  // Monthly scores are calculated from these records, so save them before purging.
+  await freezePastMonths();
 
   const result = await Completion.deleteMany({
     periodKey: { $lt: cutoffDateStr },

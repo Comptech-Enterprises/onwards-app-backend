@@ -1,5 +1,6 @@
 const { Completion, User, Task, ChecklistPhoto } = require("../models");
 const { broadcast } = require("../ws");
+const { loadCompletions } = require("../services/centreHistoryService");
 
 const PHOTO_LIMITS = {
   Pantry: { min: 1, label: "pantry" },
@@ -17,7 +18,7 @@ async function getPeerUserIds(userId, location = null) {
     const user = await User.findOne({ id: userId });
     if (!user) return [userId];
 
-    const emps = await User.find({ role: "employee" });
+    const emps = await User.find({ role: "employee", is_active: { $ne: false } });
 
     const isCM = user.designation === "cm";
     const loc = location || (user.location !== "All centres" ? user.location : null);
@@ -50,7 +51,7 @@ async function getCompletions(req, res) {
   const userId = req.params.userId || req.user.id;
   const periodKey = req.query.date || todayKey();
 
-  const items = await Completion.find({ periodKey, userId });
+  const items = (await loadCompletions({ periodKey })).filter((row) => row.userId === userId);
 
   const completions = {};
   for (const row of items) {
@@ -62,7 +63,7 @@ async function getCompletions(req, res) {
 async function getAllCompletions(req, res) {
   const periodKey = req.query.date || todayKey();
 
-  const items = await Completion.find({ periodKey });
+  const items = await loadCompletions({ periodKey });
 
   const completions = {};
   for (const row of items) {
@@ -111,11 +112,13 @@ async function toggleTask(req, res) {
   const category = task?.category;
   const gate = PHOTO_LIMITS[category];
   if (gate && gate.min > 0) {
+    // Photos from someone who has since been replaced still count for the centre.
+    const centre = location || (await User.findOne({ id: userId }).lean())?.location;
     const candidateUserIds = Array.from(new Set([...targetUserIds, userId, req.user.id]));
     const photoCount = await ChecklistPhoto.countDocuments({
       periodKey,
       category,
-      userId: { $in: candidateUserIds },
+      $or: [{ userId: { $in: candidateUserIds } }, ...(centre ? [{ location: centre }] : [])],
     });
     if (photoCount < gate.min) {
       return res.status(400).json({

@@ -9,6 +9,7 @@ const ReviewCheck = require("./ReviewCheck");
 const Alert = require("./Alert");
 const Bill = require("./Bill");
 const ErrorLog = require("./ErrorLog");
+const MonthlyScore = require("./MonthlyScore");
 
 module.exports = {
   User,
@@ -22,4 +23,5 @@ module.exports = {
   Alert,
   Bill,
   ErrorLog,
+  MonthlyScore,
 };

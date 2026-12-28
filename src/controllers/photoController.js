@@ -1,6 +1,7 @@
 const { ChecklistPhoto, Completion, Task } = require("../models");
 const { uploadToR2, deleteFromR2 } = require("../config/r2");
 const { broadcast } = require("../ws");
+const { loadPhotos } = require("../services/centreHistoryService");
 
 const PHOTO_LIMITS = {
   Pantry: { min: 1, max: 4 },
@@ -31,7 +32,7 @@ async function getPhotos(req, res) {
 async function getAllPhotos(req, res) {
   const periodKey = req.query.date || todayKey();
 
-  const items = await ChecklistPhoto.find({ periodKey });
+  const items = await loadPhotos({ periodKey });
 
   const photos = {};
   for (const row of items) {

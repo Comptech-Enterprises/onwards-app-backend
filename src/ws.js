@@ -1,12 +1,13 @@
 const { WebSocketServer } = require("ws");
 const jwt = require("jsonwebtoken");
+const { currentAccount } = require("./middleware/auth");
 
 let wss = null;
 
 function initWebSocket(server) {
   wss = new WebSocketServer({ server });
 
-  wss.on("connection", (ws, req) => {
+  wss.on("connection", async (ws, req) => {
     const url = new URL(req.url, "http://localhost");
     const token = url.searchParams.get("token");
 
@@ -18,20 +19,21 @@ function initWebSocket(server) {
       return;
     }
 
+    ws.isAlive = true;
+    ws.on("pong", () => { ws.isAlive = true; });
+    ws.on("close", () => { console.log("[WS] Disconnected:", ws.userId); });
+
+    let decoded;
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (!(await currentAccount(decoded.id))) throw new Error("account no longer active");
       ws.userId = decoded.id;
       ws.userRole = decoded.role;
-      ws.isAlive = true;
       console.log("[WS] Authenticated:", decoded.id, decoded.role);
     } catch (err) {
       console.log("[WS] Rejected: invalid token", err.message);
       ws.close(4002, "Invalid token");
-      return;
     }
-
-    ws.on("pong", () => { ws.isAlive = true; });
-    ws.on("close", () => { console.log("[WS] Disconnected:", ws.userId); });
   });
 
   const interval = setInterval(() => {
@@ -50,7 +52,7 @@ function broadcast(event, data, excludeUserId) {
   const message = JSON.stringify({ event, data });
   let sent = 0;
   wss.clients.forEach((ws) => {
-    if (ws.readyState === 1 && ws.userId !== excludeUserId) {
+    if (ws.readyState === 1 && ws.userId && ws.userId !== excludeUserId) {
       ws.send(message);
       sent++;
     }
@@ -58,4 +60,11 @@ function broadcast(event, data, excludeUserId) {
   console.log("[WS] Broadcast", event, "to", sent, "clients (total:", wss.clients.size + ")");
 }
 
-module.exports = { initWebSocket, broadcast };
+function disconnectUser(userId) {
+  if (!wss) return;
+  wss.clients.forEach((ws) => {
+    if (ws.userId === userId) ws.close(4002, "Account removed");
+  });
+}
+
+module.exports = { initWebSocket, broadcast, disconnectUser };
