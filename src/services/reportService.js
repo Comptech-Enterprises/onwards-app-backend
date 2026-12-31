@@ -4,6 +4,7 @@ const { sendMail, REPORT_RECIPIENTS } = require("./mailService");
 const { sendToUser } = require("./pushService");
 const { loadCompletions } = require("./centreHistoryService");
 const { freezePastMonths } = require("./monthlyScoreService");
+const { summariseIssues, statusLabel, hoursTaken } = require("./issueSummary");
 
 const BILLS_ONLY_LOCATIONS = [
   "41, Okhla Phase 3",
@@ -1004,77 +1005,57 @@ async function sendDeadlineReminders(testRecipientOverride = null) {
 }
 
 // -------------------------------------------------------------
-// WEEKLY ISSUE REPORT (TAT, status breakdown, per-category)
+// WEEKLY ISSUE REPORT (all open issues + issues closed in the period)
 // -------------------------------------------------------------
-async function generateAndSendIssueReport(startDate = todayKey(-7), endDate = todayKey(), customRecipients = null) {
-  const issues = await Issue.find({
-    created_at: { $gte: startDate, $lte: `${endDate}T23:59:59` },
-  }).lean();
-
-  const allIssues = await Issue.find({
-    status: { $ne: "Resolved" },
-  }).lean();
-
-  const totalRaised = issues.length;
-  const resolved = issues.filter((i) => i.status === "Resolved");
-  const inProgress = issues.filter((i) => i.status === "In progress");
-  const unattended = issues.filter((i) => i.status === "Unattended");
-  const openFromBefore = allIssues.filter((i) => !issues.some((n) => n.id === i.id));
-
-  function calcTAT(issue) {
-    if (!issue.created_at) return null;
-    const end = issue.resolved_at || issue.updated_at || new Date().toISOString();
-    const hours = (new Date(end) - new Date(issue.created_at)) / 3600000;
-    return hours;
-  }
+function buildIssueReport(allIssues, startDate, endDate) {
+  const { listed, raised, counts, byCentre, byCategory } = summariseIssues(allIssues, startDate, endDate);
 
   function formatTAT(hours) {
     if (hours === null) return "—";
     if (hours < 1) return `${Math.round(hours * 60)}m`;
-    if (hours < 24) return `${Math.round(hours)}h`;
-    const days = Math.floor(hours / 24);
-    const rem = Math.round(hours % 24);
+    const whole = Math.round(hours);
+    if (whole < 24) return `${whole}h`;
+    const days = Math.floor(whole / 24);
+    const rem = whole % 24;
     return rem > 0 ? `${days}d ${rem}h` : `${days}d`;
   }
 
-  // Per-category stats
-  const catMap = {};
-  for (const iss of issues) {
-    const cat = iss.category || "Other";
-    if (!catMap[cat]) catMap[cat] = { total: 0, resolved: 0, tatSum: 0, tatCount: 0 };
-    catMap[cat].total++;
-    if (iss.status === "Resolved") {
-      catMap[cat].resolved++;
-      const tat = calcTAT(iss);
-      if (tat !== null) { catMap[cat].tatSum += tat; catMap[cat].tatCount++; }
-    }
-  }
+  const day = (at) => new Date(at).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+  const colors = { New: "#C62828", WIP: "#E65100", Done: "#2E7D32" };
 
-  const avgResolvedTAT = resolved.length > 0
-    ? resolved.reduce((s, i) => s + (calcTAT(i) || 0), 0) / resolved.length
-    : 0;
+  const box = (label, value, color, background, border) => `
+        <div style="flex:1;background:${background};border:1px solid ${border};padding:12px;border-radius:8px;text-align:center;">
+          <div style="font-size:11px;color:#4A5568;text-transform:uppercase;font-weight:600;">${label}</div>
+          <div style="font-size:22px;font-weight:800;color:${color};margin-top:4px;">${value}</div>
+        </div>`;
 
-  // Per-location stats
-  const locMap = {};
-  for (const iss of issues) {
-    const loc = iss.location || "Unknown";
-    if (!locMap[loc]) locMap[loc] = { total: 0, resolved: 0, unattended: 0 };
-    locMap[loc].total++;
-    if (iss.status === "Resolved") locMap[loc].resolved++;
-    if (iss.status === "Unattended") locMap[loc].unattended++;
-  }
+  const countTable = (title, heading, groups) => `
+      <h3 style="color:#2D3748;font-size:14px;margin-bottom:8px;">${title}</h3>
+      <table style="width:100%;border-collapse:collapse;text-align:left;font-size:13px;margin-bottom:24px;">
+        <thead>
+          <tr style="background:#EDF2F7;color:#4A5568;font-size:11px;text-transform:uppercase;">
+            <th style="padding:8px 12px;">${heading}</th>
+            <th style="padding:8px 12px;text-align:center;">New</th>
+            <th style="padding:8px 12px;text-align:center;">WIP</th>
+            <th style="padding:8px 12px;text-align:center;">Done</th>
+          </tr>
+        </thead>
+        <tbody>${groups.map((g) => `
+          <tr style="border-bottom:1px solid #EDF2F7;">
+            <td style="padding:8px 12px;font-weight:600;color:#2D3748;">${escapeHtml(g.name)}</td>
+            ${["New", "WIP", "Done"].map((s) => `<td style="padding:8px 12px;text-align:center;font-weight:600;color:${g[s] ? colors[s] : "#A0AEC0"};">${g[s]}</td>`).join("")}
+          </tr>`).join("")}
+        </tbody>
+      </table>`;
 
-  // Build issue detail rows
-  let issueRows = issues
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-    .map((iss) => {
-      const tat = calcTAT(iss);
-      const statusColor = iss.status === "Resolved" ? "#2E7D32" : iss.status === "In progress" ? "#E65100" : "#C62828";
-      const historySteps = (iss.progress_history || []).map((h) =>
-        `<div style="font-size:11px;color:#718096;margin-top:2px;">↳ ${escapeHtml(h.status)}${h.note ? ': ' + escapeHtml(h.note.slice(0, 80)) : ''} <span style="color:#A0AEC0;">(${escapeHtml(h.updated_by_name || "System")} · ${new Date(h.updated_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })})</span></div>`
-      ).join("");
+  const issueRows = listed.map((iss) => {
+    const hours = hoursTaken(iss);
+    const label = statusLabel(iss.status);
+    const historySteps = (iss.progress_history || []).map((h) =>
+      `<div style="font-size:11px;color:#718096;margin-top:2px;">↳ ${statusLabel(h.status)}${h.note ? ": " + escapeHtml(h.note.slice(0, 80)) : ""} <span style="color:#A0AEC0;">(${escapeHtml(h.updated_by_name || "System")} · ${day(h.updated_at)})</span></div>`
+    ).join("");
 
-      return `
+    return `
       <tr style="border-bottom: 1px solid #EDF2F7;">
         <td style="padding:10px 8px;vertical-align:top;">
           <div style="font-weight:700;color:#2D3748;font-size:13px;">${escapeHtml(iss.category)}</div>
@@ -1082,76 +1063,33 @@ async function generateAndSendIssueReport(startDate = todayKey(-7), endDate = to
         </td>
         <td style="padding:10px 8px;vertical-align:top;">
           <div style="font-size:12px;color:#4A5568;">${escapeHtml((iss.notes || iss.description || "").slice(0, 120))}</div>
-          <div style="font-size:11px;color:#A0AEC0;margin-top:2px;">By: ${escapeHtml(iss.employee_name || "Unknown")} · ${new Date(iss.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</div>
+          <div style="font-size:11px;color:#A0AEC0;margin-top:2px;">By: ${escapeHtml(iss.employee_name || "Unknown")} · ${day(iss.created_at)}</div>
           ${historySteps}
         </td>
         <td style="padding:10px 8px;text-align:center;vertical-align:top;">
-          <span style="color:${statusColor};font-weight:700;font-size:12px;">${escapeHtml(iss.status)}</span>
+          <span style="color:${colors[label]};font-weight:700;font-size:12px;">${label}</span>
         </td>
         <td style="padding:10px 8px;text-align:center;vertical-align:top;">
-          <span style="font-weight:700;font-size:13px;color:${tat !== null && tat > 72 ? '#C62828' : '#2D3748'};">${formatTAT(tat)}</span>
+          <span style="font-weight:700;font-size:13px;color:${hours !== null && hours > 72 ? "#C62828" : "#2D3748"};">${formatTAT(hours)}</span>
         </td>
       </tr>`;
-    }).join("");
-
-  // Category summary rows
-  const catRows = Object.entries(catMap).sort((a, b) => b[1].total - a[1].total).map(([cat, s]) => `
-    <tr style="border-bottom:1px solid #EDF2F7;">
-      <td style="padding:8px 12px;font-weight:600;color:#2D3748;">${escapeHtml(cat)}</td>
-      <td style="padding:8px 12px;text-align:center;">${s.total}</td>
-      <td style="padding:8px 12px;text-align:center;color:#2E7D32;font-weight:600;">${s.resolved}</td>
-      <td style="padding:8px 12px;text-align:center;">${s.tatCount > 0 ? formatTAT(s.tatSum / s.tatCount) : "—"}</td>
-    </tr>
-  `).join("");
+  }).join("");
 
   const html = `
     <div style="${getEmailStyles()}">
       ${getHeaderHtml("Issue Tracker Report", `Issue Summary for ${startDate} to ${endDate}`, "ISSUE REPORT")}
 
-      <div style="display: flex; gap: 12px; margin-bottom: 24px;">
-        <div style="flex:1;background:#F7FAFC;border:1px solid #E2E8F0;padding:12px;border-radius:8px;text-align:center;">
-          <div style="font-size:11px;color:#718096;text-transform:uppercase;font-weight:600;">Raised This Week</div>
-          <div style="font-size:22px;font-weight:800;color:#2D3748;margin-top:4px;">${totalRaised}</div>
-        </div>
-        <div style="flex:1;background:#F0FFF4;border:1px solid #C6F6D5;padding:12px;border-radius:8px;text-align:center;">
-          <div style="font-size:11px;color:#276749;text-transform:uppercase;font-weight:600;">Resolved</div>
-          <div style="font-size:22px;font-weight:800;color:#2E7D32;margin-top:4px;">${resolved.length}</div>
-        </div>
-        <div style="flex:1;background:#FFFBEB;border:1px solid #FDE68A;padding:12px;border-radius:8px;text-align:center;">
-          <div style="font-size:11px;color:#92400E;text-transform:uppercase;font-weight:600;">In Progress</div>
-          <div style="font-size:22px;font-weight:800;color:#E65100;margin-top:4px;">${inProgress.length}</div>
-        </div>
-        <div style="flex:1;background:#FEF2F2;border:1px solid #FECACA;padding:12px;border-radius:8px;text-align:center;">
-          <div style="font-size:11px;color:#991B1B;text-transform:uppercase;font-weight:600;">Unattended</div>
-          <div style="font-size:22px;font-weight:800;color:#C62828;margin-top:4px;">${unattended.length}</div>
-        </div>
+      <div style="display: flex; gap: 12px; margin-bottom: 12px;">
+        ${box("New", counts.New, colors.New, "#FEF2F2", "#FECACA")}
+        ${box("WIP", counts.WIP, colors.WIP, "#FFFBEB", "#FDE68A")}
+        ${box("Done This Week", counts.Done, colors.Done, "#F0FFF4", "#C6F6D5")}
+        ${box("Raised This Week", raised, "#2D3748", "#F7FAFC", "#E2E8F0")}
       </div>
+      <p style="font-size:12px;color:#718096;margin:0 0 24px 0;">New and WIP include every open issue, however old. Done covers issues closed this week.</p>
 
-      ${avgResolvedTAT > 0 ? `
-      <div style="background:#F7FAFC;border:1px solid #E2E8F0;padding:12px;border-radius:8px;margin-bottom:20px;text-align:center;">
-        <span style="font-size:11px;color:#718096;text-transform:uppercase;font-weight:600;">Avg Resolution Time: </span>
-        <span style="font-size:16px;font-weight:800;color:${avgResolvedTAT > 72 ? '#C62828' : '#2E7D32'};">${formatTAT(avgResolvedTAT)}</span>
-      </div>
-      ` : ""}
-
-      ${openFromBefore.length > 0 ? `
-      <div style="background:#FEF2F2;border:1px solid #FECACA;padding:12px;border-radius:8px;margin-bottom:20px;">
-        <div style="font-size:12px;font-weight:700;color:#991B1B;">⚠ ${openFromBefore.length} older issue${openFromBefore.length > 1 ? "s" : ""} still open from before this week</div>
-      </div>
-      ` : ""}
-
-      <h3 style="color:#2D3748;font-size:14px;margin-bottom:8px;">By Category</h3>
-      <table style="width:100%;border-collapse:collapse;text-align:left;font-size:13px;margin-bottom:24px;">
-        <thead>
-          <tr style="background:#EDF2F7;color:#4A5568;font-size:11px;text-transform:uppercase;">
-            <th style="padding:8px 12px;">Category</th>
-            <th style="padding:8px 12px;text-align:center;">Raised</th>
-            <th style="padding:8px 12px;text-align:center;">Resolved</th>
-            <th style="padding:8px 12px;text-align:center;">Avg TAT</th>
-          </tr>
-        </thead>
-        <tbody>${catRows}</tbody>
-      </table>
+      ${listed.length > 0 ? `
+      ${countTable("By Centre", "Centre", byCentre)}
+      ${countTable("By Category", "Category", byCategory)}
 
       <h3 style="color:#2D3748;font-size:14px;margin-bottom:8px;">Issue Details</h3>
       <table style="width:100%;border-collapse:collapse;text-align:left;font-size:13px;">
@@ -1160,26 +1098,26 @@ async function generateAndSendIssueReport(startDate = todayKey(-7), endDate = to
             <th style="padding:8px;">Category / Location</th>
             <th style="padding:8px;">Description & Timeline</th>
             <th style="padding:8px;text-align:center;">Status</th>
-            <th style="padding:8px;text-align:center;">TAT</th>
+            <th style="padding:8px;text-align:center;">Time Taken</th>
           </tr>
         </thead>
-        <tbody>
-          ${issueRows || '<tr><td colspan="4" style="padding:16px;text-align:center;color:#718096;">No issues raised this week.</td></tr>'}
-        </tbody>
-      </table>
+        <tbody>${issueRows}</tbody>
+      </table>` : `
+      <p style="padding:16px;text-align:center;color:#718096;font-size:13px;">No open issues, and none closed this week.</p>`}
 
       ${getFooterHtml()}
     </div>
   `;
 
-  const recipients = customRecipients || REPORT_RECIPIENTS.weekly;
-  const mailResult = await sendMail({
-    to: recipients,
-    subject: `Weekly Issue Report (${startDate} - ${endDate}) — ${totalRaised} raised, ${resolved.length} resolved`,
+  return {
+    subject: `Weekly Issue Report (${startDate} - ${endDate}) — ${counts.New} new, ${counts.WIP} WIP, ${counts.Done} done`,
     html,
-  });
+  };
+}
 
-  return mailResult;
+async function generateAndSendIssueReport(startDate = todayKey(-7), endDate = todayKey(), customRecipients = null) {
+  const { subject, html } = buildIssueReport(await Issue.find({}).lean(), startDate, endDate);
+  return sendMail({ to: customRecipients || REPORT_RECIPIENTS.weekly, subject, html });
 }
 
 module.exports = {
@@ -1189,6 +1127,7 @@ module.exports = {
   generateAndSendQuarterlyReport,
   sendMonthlyPerformanceEmailToCMs,
   sendDeadlineReminders,
+  buildIssueReport,
   generateAndSendIssueReport,
   cleanupMonthlyImages,
   cleanupQuarterlyData,
