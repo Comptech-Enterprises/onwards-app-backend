@@ -60,6 +60,14 @@ function broadcast(event, data, excludeUserId) {
   console.log("[WS] Broadcast", event, "to", sent, "clients (total:", wss.clients.size + ")");
 }
 
+function notifyUser(userId, event, data) {
+  if (!wss) return;
+  const message = JSON.stringify({ event, data });
+  wss.clients.forEach((ws) => {
+    if (ws.readyState === 1 && ws.userId === userId) ws.send(message);
+  });
+}
+
 function disconnectUser(userId) {
   if (!wss) return;
   wss.clients.forEach((ws) => {
@@ -67,4 +75,4 @@ function disconnectUser(userId) {
   });
 }
 
-module.exports = { initWebSocket, broadcast, disconnectUser };
+module.exports = { initWebSocket, broadcast, notifyUser, disconnectUser };

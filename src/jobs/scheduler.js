@@ -129,6 +129,21 @@ function initSchedulers() {
   );
   console.log("[SCHEDULER] Registered 3-Day Issue Escalation Job (0 * * * *)");
 
+  // 6. Reminders for issues stuck in New or WIP: hourly 09:00-19:00, Mon-Sat. Sunday off.
+  const { sendStuckIssueReminders } = require("../services/issueReminderService");
+  cron.schedule(
+    "10 9-19 * * 1-6",
+    async () => {
+      try {
+        await sendStuckIssueReminders();
+      } catch (err) {
+        console.error("[CRON ERROR] Issue reminders failed:", err.message);
+      }
+    },
+    { timezone }
+  );
+  console.log("[SCHEDULER] Registered Stuck Issue Reminder Job (10 9-19 * * 1-6)");
+
   // Initial check on server launch (after 10s delay to allow DB/WS initialization)
   setTimeout(async () => {
     try {

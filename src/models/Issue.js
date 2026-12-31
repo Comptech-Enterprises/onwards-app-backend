@@ -56,6 +56,13 @@ const issueSchema = new mongoose.Schema(
     escalated_at: { type: String, default: null },
     escalated_to: { type: [String], default: [] },
 
+    // Reminders sent while the issue sits in one status; starts again when it moves.
+    reminders: {
+      since: { type: String, default: null },
+      count: { type: Number, default: 0 },
+      last_at: { type: String, default: null },
+    },
+
     notified_email: { type: String, default: "operations@onwardworkspaces.com" },
     created_at: { type: String, default: () => new Date().toISOString(), index: true },
     updated_at: { type: String, default: null },
